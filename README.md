@@ -104,11 +104,15 @@ board briefly restarts each time.
 | `HTTP_PORT` | port the camera posts to (80 is used by CircuitPython's web workflow) | `8080` |
 | `HTTP_PATH` | URL path of the endpoint | `/lpr` |
 | `PANEL_BAUDRATE` | RS485 baud rate (protocol doc says 9600) | `9600` |
-| `PANEL_CLEAR_TIMEOUT_S` | seconds to keep a plate before clearing | `10` |
+| `PANEL_CLEAR_TIMEOUT_S` | seconds to keep a plate before the idle screen returns | `10` |
 | `PANEL_RESPONSE_REQUIRED` | 1 = ask the panel to ACK every frame | `1` |
-| `PANEL_SECOND_TEXT` | content for the protocol's second text field | empty |
+| `PANEL_REPLY_TIMEOUT_S` | how long to wait for the panel's ACK | `0.3` |
+| `PANEL_IDLE_TEXT` | message shown while no plate is displayed (empty = blank) | empty |
+| `PANEL_HEADER_TEXT` | extra message on the other line while a plate is shown | empty |
+| `PANEL_HEADER_ON_TOP` | 1 = header line above the plate line | `1` |
+| `PANEL_CENTER_CHARS` | characters per line used for centred padding (0 = off) | `0` |
 | `PANEL_BRIGHTNESS` | brightness at boot (`0`-`7`, `-1` = leave alone) | `-1` |
-| `PANEL_DRY_RUN` | 1 = log frames instead of transmitting | `1` |
+| `PANEL_DRY_RUN` | 1 = log frames instead of transmitting | `0` |
 | `LOG_LEVEL` | `DEBUG` / `INFO` / `WARN` / `ERROR` | `INFO` |
 | `WATCHDOG_TIMEOUT_S` | hardware watchdog, 0 = off | `0` |
 
@@ -145,8 +149,7 @@ Power the board and watch the log. A healthy boot looks like:
 [T+00:00:02.101] [INFO ] [BOOT ] kuching-lpr-led v0.1.0 starting (CircuitPython 10.3.2 ...)
 [T+00:00:07.340] [INFO ] [NET  ] chip=w5500 mac=de:ad:be:ef:fe:ed mode=static
 [T+00:00:07.341] [INFO ] [NET  ] ip=192.168.1.50 netmask=255.255.255.0 gateway=192.168.1.1 dns=8.8.8.8 link=UP
-[T+00:00:07.345] [INFO ] [PANEL] RS485 up: 9600 baud 8N1 dry_run=True (...)
-[T+00:00:07.346] [WARN ] [PANEL] dry run: frames are only logged ...
+[T+00:00:07.345] [INFO ] [PANEL] RS485 up: 9600 baud 8N1 dry_run=False header='' idle='' (...)
 [T+00:00:07.347] [INFO ] [HTTP ] listening on http://192.168.1.50:8080/lpr (health check: ...)
 [T+00:00:07.347] [INFO ] [BOOT ] ready - set the Milesight camera to POST LPR data to http://192.168.1.50:8080/lpr
 ```
@@ -171,9 +174,9 @@ Expected controller log for each post:
 ```
 [T+00:01:12.420] [INFO ] [HTTP ] POST /lpr from 192.168.1.23: 486 bytes
 [T+00:01:12.423] [INFO ] [LPR  ] plate='S1994' type=Visitor direction=Away camera_time=2026-11-01 18:14:16.590 from 192.168.1.23
-[T+00:01:12.424] [INFO ] [PANEL] DRY-RUN SHOW 'S1994': would send 15 bytes | 7E 08 00 01 01 00 00 05 53 31 39 39 34 00 25
+[T+00:01:12.424] [INFO ] [PANEL] DRY-RUN SHOW 'S1994': would send 16 bytes | 7E 08 00 01 01 00 00 01 20 05 53 31 39 39 34 04
 ...
-[T+00:01:22.424] [INFO ] [PANEL] DRY-RUN CLEAR: would send 11 bytes | 7E 08 00 01 01 00 00 01 20 00 57
+[T+00:01:22.424] [INFO ] [PANEL] DRY-RUN CLEAR: would send 12 bytes | 7E 08 00 01 01 00 00 01 20 01 20 76
 ```
 
 With `PANEL_DRY_RUN = 0` these same lines report real RS485 transmissions
@@ -259,9 +262,8 @@ python3 tools/panel_test.py --port /dev/ttyUSB0 clear         # text disappears
 python3 tools/panel_test.py --port /dev/ttyUSB0 brightness 7  # panel brightens
 ```
 
-If the panel ignores frames with an empty second text field, retry with
-content: add `--second " "` (or `--second S1994`). If the panel never
-replies, that is fine too - set `PANEL_RESPONSE_REQUIRED = 0`.
+If the panel never replies, that is fine too - set `PANEL_RESPONSE_REQUIRED = 0`
+(the display still works, we just stop waiting for an ACK).
 
 **Step 2 - let the controller transmit**: set `PANEL_DRY_RUN = 0` in
 `settings.toml` and save (the board reloads), then post a test event:
@@ -270,8 +272,19 @@ replies, that is fine too - set `PANEL_RESPONSE_REQUIRED = 0`.
 python3 tools/send_sample.py --plate S1994
 ```
 
-The panel shows `S1994` and clears itself after `PANEL_CLEAR_TIMEOUT_S`
-seconds. The log shows the TX bytes and the panel's reply per command.
+The plate appears on the bottom line and the panel returns to the idle screen
+after `PANEL_CLEAR_TIMEOUT_S` seconds. The log shows the TX bytes and the
+panel's reply per command.
+
+**Layout tuning**: the panel renders the protocol's two text fields as two
+lines. Default: line 1 = `PANEL_HEADER_TEXT`, line 2 = the plate (bottom). If
+your panel shows them the other way round, set `PANEL_HEADER_ON_TOP = 0`.
+There is no alignment command in the protocol, so horizontal centring is done
+by padding with spaces: set `PANEL_CENTER_CHARS` to the number of characters
+that fit per line and tune it by eye (try 16 / 20 / 24...).
+`PANEL_IDLE_TEXT` replaces the blank screen between detections, e.g.
+`"(No Plate)"`. Check any variant quickly, e.g.:
+`python3 tools/panel_test.py --port /dev/ttyUSB0 show "S1994" --second "TOP"`.
 
 Fallbacks if something is off: `tools/panel_test.py raw '<hex>'` replays any
 frame by hand, and `tools/sniff_rs485.py` can capture what the vendor software
@@ -286,8 +299,9 @@ frame by hand, and `tools/sniff_rs485.py` can capture what the vendor software
 | Camera cannot connect | `curl http://<ip>:8080/health` from another PC; IP/subnet; port 8080 not firewalled |
 | `invalid JSON` log lines | Camera template edited incorrectly; inspect with `LOG_LEVEL="DEBUG"` and post the body |
 | Connection resets / `MemoryError` after a car passes | Images are still being pushed - disable Base64 image push / "All" snapshots in the camera |
-| Panel shows nothing | `PANEL_DRY_RUN` is 1; A/B swapped; wrong baud; termination; panel may need content in text field 2 (`PANEL_SECOND_TEXT = " "`) |
+| Panel shows nothing | `PANEL_DRY_RUN` is 1; A/B swapped; wrong baud; termination |
 | Panel shows garbage | Wrong baud/parity; check wiring/termination; verify with `tools/panel_test.py` |
+| Plate and header on the wrong lines | Swap with `PANEL_HEADER_ON_TOP = 0` |
 | "no reply from panel" in DEBUG logs | Panel may not implement replies - set `PANEL_RESPONSE_REQUIRED = 0` (harmless) |
 | A/B swap needed? | Try it - the RS485 port is isolated, nothing can be damaged |
 | Want port 80 instead of 8080 | Disable CircuitPython's web workflow first (it reserves port 80), then set `HTTP_PORT = 80` |

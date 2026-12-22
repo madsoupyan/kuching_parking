@@ -20,7 +20,7 @@ Source document: `led_screen_docs/RS485.pdf`, vendor test app: `led_screen_docs/
 | Baud rate | **9600** |
 | Data bits / parity / stop bits | **8 / N / 1** |
 | Addressing | Screen number is **fixed at 0x00** (no multi-drop addressing) |
-| Termination resistor fitted (120R)? | to be confirmed on the bench |
+| Termination resistor | IRIV 120R switch ON only if it is the last device on the bus |
 | Wiring | A/D+ -> IRIV "A", B/D- -> IRIV "B", GND -> IRIV GND |
 
 ## 3. Protocol
@@ -41,15 +41,20 @@ head    scr   cmd   resp            checksum
 | DATA | n | command specific (below) |
 | XOR | 1 | XOR of every byte from `7E` to the last data byte |
 
-### Command 0x01 - message data
+### Command 0x01 - message data (two lines)
 
 ```
 save(1) speed(1) len1(1) text1(len1) len2(1) text2(len2)
 ```
 
-- `save`: `0x00` = not persisted (plates must not survive power cycles), `0x01` = saved
-- `speed`: `0x00` fastest .. `0x09` slowest (only matters when text is wider than the screen)
-- `text1`/`text2`: ASCII, **two text fields exist** - see open questions
+- `save`: `0x00` = not persisted, `0x01` = saved (plates must use `0x00`)
+- `speed`: `0x00` fastest .. `0x09` slowest
+- The two text fields render as two LINES on the display. Verified on the
+  real panel: our first test put the plate in `text1` and it appeared on the
+  **top line**; an empty `text2` was accepted.
+- Firmware mapping (default): line 1 = `PANEL_HEADER_TEXT`,
+  line 2 = plate / idle message. Invertible with `PANEL_HEADER_ON_TOP = 0`.
+- Unused lines carry a single space so every frame rewrites both lines.
 
 ### Command 0x02 - brightness data
 
@@ -63,41 +68,29 @@ info_len(1) level(1)      info_len = 0x01, level = 0x00 (darkest) .. 0x07 (brigh
 7E 08 01 CMD STATUS XOR      STATUS: 0x30 = ok, 0x31 = checksum error
 ```
 
-### Annotated example - show "S1994"
-
-```
-offset  bytes                          meaning
-------  -----------------------------  --------------------------------
-0x00    7E 08                          start sign (fixed)
-0x02    00                             screen number (fixed)
-0x03    01                             command: message
-0x04    01                             response required
-0x05    00                             save = no
-0x06    00                             speed = fastest
-0x07    05                             text 1 length = 5
-0x08    53 31 39 39 34                 "S1994" (ASCII)
-0x0D    00                             text 2 length = 0
-0x0E    25                             XOR checksum
-```
-
-Other verified frames:
+### Verified frames (as produced by firmware/panel.py)
 
 | Action | Frame |
 | ------ | ----- |
-| clear (single space) | `7E 08 00 01 01 00 00 01 20 00 57` |
+| show "S1994" (line1 blank, line2 plate) | `7E 08 00 01 01 00 00 01 20 05 53 31 39 39 34 04` |
+| show "S1994" + header "WELCOME" | `7E 08 00 01 01 00 00 07 57 45 4C 43 4F 4D 45 05 53 31 39 39 34 78` |
+| show with `PANEL_HEADER_ON_TOP = 0` | `7E 08 00 01 01 00 00 05 53 31 39 39 34 07 57 45 4C 43 4F 4D 45 78` |
+| show "S1994" with `PANEL_CENTER_CHARS = 16` | `7E 08 00 01 01 00 00 01 20 0A 20 20 20 20 20 53 31 39 39 34 2B` |
+| idle `"(No Plate)"` | `7E 08 00 01 01 00 00 01 20 0A 28 4E 6F 20 50 6C 61 74 65 29 11` |
+| clear (space on both lines) | `7E 08 00 01 01 00 00 01 20 01 20 76` |
 | brightness 7 | `7E 08 00 02 01 01 07 73` |
-| show, no response required | `7E 08 00 01 00 00 00 05 53 31 39 39 34 00 24` |
 
-## 4. Open questions (to confirm on the bench)
+## 4. Open questions / tuning
 
-1. **Second text field** - what does the panel do with field 2 (second line?
-   alternate message?) and does it accept an empty field 2? Fallbacks:
-   `PANEL_SECOND_TEXT = " "` or the same plate in settings.toml.
-2. **Clear** - display a single space is the assumed clear. If 1-char
-   messages are rejected, try the empty message `7E 08 00 01 01 00 00 00 00 76`.
-3. **Replies** - does the panel really answer with `7E 08 01 .. 30 ..`? If it
-   never replies, set `PANEL_RESPONSE_REQUIRED = 0` (harmless either way).
-4. **Brightness persistence** - does brightness survive a power cycle?
+1. **Horizontal centring** - the protocol has no alignment command. Firmware
+   pads with leading spaces (`PANEL_CENTER_CHARS`); tune the number of
+   characters per line by eye. If the vendor `test.exe` turns out to have
+   alignment options, sniffing it (`tools/sniff_rs485.py`) may reveal an
+   extended command.
+2. **Vertical position** - assumed two lines (text1 top, text2 bottom),
+   matches the first on-panel observation. Confirm with:
+   `tools/panel_test.py show "S1994" --second "TOP"` and the reverse.
+3. **Replies** - if the panel never answers, set `PANEL_RESPONSE_REQUIRED = 0`.
 
 ## 5. Captures
 
@@ -117,7 +110,6 @@ If we ever sniff the vendor software, list files here:
 - [x] Protocol documented (this file)
 - [x] `_encode_show()` / `_encode_clear()` implemented in `firmware/panel.py`
 - [x] Bench tool ready: `tools/panel_test.py`
-- [ ] Bench test from PC OK (panel shows text + ACK)
+- [x] On-controller test OK (plate displayed from the ANPR test payload)
 - [ ] Open questions in section 4 answered
-- [ ] On-controller test OK (`PANEL_DRY_RUN = 0`)
 - [ ] End-to-end test with the camera OK

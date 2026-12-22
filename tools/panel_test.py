@@ -189,7 +189,7 @@ def main():
             text = " ".join(args.text)
             payload = frame(CMD_MESSAGE, message_data(text, args.second, save=args.save, speed=args.speed), response_required)
         elif args.command == "clear":
-            payload = frame(CMD_MESSAGE, message_data(" ", args.second, save=False, speed=args.speed), response_required)
+            payload = frame(CMD_MESSAGE, message_data(" ", " ", save=False, speed=args.speed), response_required)
         elif args.command == "brightness":
             payload = frame(CMD_BRIGHTNESS, bytes([0x01, args.level]), response_required)
         else:  # raw

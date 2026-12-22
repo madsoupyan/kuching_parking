@@ -7,18 +7,19 @@
 # ---------------------------------------------------------------------------
 # 1 = ask the router for an IP (DHCP), 0 = use the static values below.
 # A fixed address is strongly recommended: the camera posts to this IP, so it
-# must not change. (A DHCP reservation on the router is equally fine.)
+# must not change. (These values match the current bench controller - update
+# them if the network changes.)
 NET_USE_DHCP = 0
-NET_IP = "192.168.1.50"
+NET_IP = "192.168.0.150"
 NET_SUBNET = "255.255.255.0"
-NET_GATEWAY = "192.168.1.1"
+NET_GATEWAY = "192.168.0.1"
 NET_DNS = "8.8.8.8"
 
 # ---------------------------------------------------------------------------
 # HTTP server (the camera posts here)
 # ---------------------------------------------------------------------------
-# Port 8080 by default because CircuitPython's web workflow uses port 80.
-HTTP_PORT = 8080
+# Avoid port 80 - CircuitPython's web workflow uses it.
+HTTP_PORT = 8095
 HTTP_PATH = "/lpr"
 
 # ---------------------------------------------------------------------------
@@ -26,25 +27,38 @@ HTTP_PATH = "/lpr"
 # ---------------------------------------------------------------------------
 # Baud rate must match the panel (protocol doc: 9600, N, 8, 1).
 PANEL_BAUDRATE = 9600
-# Seconds a plate stays on the matrix before the panel is cleared.
+# Seconds a plate stays on the matrix before the idle screen returns.
 PANEL_CLEAR_TIMEOUT_S = 10
 # 1 = ask the panel for a reply after each command (the ACK is logged).
 # Set to 0 if the panel turns out not to reply.
 PANEL_RESPONSE_REQUIRED = 1
-# The protocol has a second text field. Leave empty; if the bench test shows
-# the panel needs content there, put e.g. a space in it.
-PANEL_SECOND_TEXT = ""
+# Seconds to wait for the panel's reply after each command.
+PANEL_REPLY_TIMEOUT_S = 0.3
+# Message shown while no plate is displayed (at boot and after the timeout).
+# Empty = blank screen. Example: PANEL_IDLE_TEXT = "(No Plate)"
+PANEL_IDLE_TEXT = ""
+# Extra message shown on the other line while a plate is displayed.
+# Example: PANEL_HEADER_TEXT = "WELCOME"
+PANEL_HEADER_TEXT = ""
+# 1 = header message on the top line, plate below it.
+# 0 = the other way round (plate on the top line).
+PANEL_HEADER_ON_TOP = 1
+# Centre each line horizontally by padding with spaces: characters per line.
+# There is no alignment command in the protocol, so tune this by eye
+# (e.g. 16, 20, 24...). 0 = leave the text as-is (left aligned).
+PANEL_CENTER_CHARS = 0
 # Brightness at boot: 0 (darkest) .. 7 (brightest); -1 = do not touch.
 PANEL_BRIGHTNESS = -1
-# 1 = do not transmit to RS485 yet, only log the frames that WOULD be sent.
-# Set to 0 after the bench test with tools/panel_test.py succeeded.
-PANEL_DRY_RUN = 1
+# 1 = do not transmit to RS485, only log the frames that WOULD be sent.
+# Keep 0 for normal operation; set 1 when bench testing without a panel.
+PANEL_DRY_RUN = 0
 
 # ---------------------------------------------------------------------------
 # Logging / maintenance
 # ---------------------------------------------------------------------------
-# DEBUG, INFO, WARN or ERROR
-LOG_LEVEL = "INFO"
+# DEBUG, INFO, WARN or ERROR. DEBUG also shows request timing, panel replies
+# and payload bodies - recommended while commissioning, then back to INFO.
+LOG_LEVEL = "DEBUG"
 # Hardware watchdog timeout in seconds (0 = disabled). Reboots the board if
 # the main loop ever hangs. Recommended: 15 once the system is stable.
 WATCHDOG_TIMEOUT_S = 0
@@ -54,5 +68,5 @@ WATCHDOG_TIMEOUT_S = 0
 # ---------------------------------------------------------------------------
 # The web workflow (edit files over the network / see the serial log in a
 # browser) is convenient during commissioning. If you enable it, set a
-# password. It uses port 80, which is why HTTP_PORT above is 8080.
+# password. It uses port 80, which is why HTTP_PORT above avoids port 80.
 #CIRCUITPY_WEB_API_PASSWORD = "changeme"

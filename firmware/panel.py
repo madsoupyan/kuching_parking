@@ -25,9 +25,12 @@ Message data (CMD 0x01):
     * save  : 0x00 = do not save (plates must not survive a power cycle)
     * speed : 0x00 fastest .. 0x09 slowest (only matters when the text is
               longer than the screen)
-    * text  : ASCII. The protocol has TWO text fields; the plate goes into
-              field 1. Field 2 content is PANEL_SECOND_TEXT (default empty;
-              see OPEN QUESTIONS below).
+    * text  : ASCII. The panel renders the two text fields as two LINES.
+              Firmware mapping:
+                  line 1 (text1) = header message (PANEL_HEADER_TEXT)
+                  line 2 (text2) = plate / idle message
+              Set PANEL_HEADER_ON_TOP = 0 to swap the two lines.
+    * unused lines carry a single space, so every frame rewrites both lines.
 
 Brightness data (CMD 0x02):
 
@@ -37,14 +40,13 @@ Reply frame (sent when RESP = 0x01):
 
     7E 08 01 CMD STATUS XOR      STATUS: 0x30 = ok, 0x31 = checksum error
 
-OPEN QUESTIONS (confirm on the bench with tools/panel_test.py)
---------------------------------------------------------------
-1. Field 2: does the panel accept an empty second text field, and what does
-   it do with it (second line? alternate message?). If it needs content,
-   set PANEL_SECOND_TEXT in settings.toml (e.g. a space, or the plate again).
-2. Clear: there is no dedicated clear command; a single space is displayed.
-   If the panel rejects 1-char messages, send an empty message instead
-   (test frame: 7E 08 00 01 01 00 00 00 00 76).
+LAYOUT NOTES
+------------
+* The protocol has no alignment command. If the panel left-aligns the text
+  and you want it centred, set PANEL_CENTER_CHARS to the number of
+  characters that fit per line; the driver pads with leading spaces
+  (tune the value by eye, e.g. 16, 20, 24...).
+* "Clear" is a message with a single space on every line.
 
 WIRING (the IRIV has automatic RS485 direction control, no DE pin needed)
 --------------------------------------------------------------------------
@@ -59,8 +61,11 @@ import time
 
 import logger
 
-# Most plates are <= 10 characters; this is a safety limit for the display.
+# Most plates are <= 10 characters; this is a safety limit per line.
 MAX_TEXT_CHARS = 16
+
+# Placeholder for an unused display line.
+_BLANK = " "
 
 # Quiet time after the last received byte before a reply is considered done.
 _INTER_BYTE_GAP_S = 0.05
@@ -109,41 +114,52 @@ def describe_reply(reply):
 class Panel:
     """High level RS485 driver for the LED matrix panel."""
 
-    def __init__(self, uart, log, dry_run=True, response_required=True, second_text="", reply_timeout=0.5):
+    def __init__(
+        self,
+        uart,
+        log,
+        dry_run=True,
+        response_required=True,
+        header_on_top=True,
+        center_chars=0,
+        reply_timeout=0.3,
+    ):
         """
         :param uart: an open busio.UART (IRIV: board.TX = GP24, board.RX = GP25)
         :param log: logger.Logger instance
         :param dry_run: True = log frames only, do not transmit
         :param response_required: True = ask the panel to reply (RESP = 0x01)
-        :param second_text: content for the protocol's second text field
+        :param header_on_top: True = header line above the plate line
+        :param center_chars: >0 = pad lines with spaces to centre them
         :param reply_timeout: seconds to wait for a reply after transmitting
         """
         self._uart = uart
         self._log = log
         self._dry_run = dry_run
         self._response_required = response_required
-        self._second_text = second_text or ""
+        self._header_on_top = header_on_top
+        self._center_chars = max(0, int(center_chars or 0))
         self._reply_timeout = reply_timeout
 
     # ------------------------------------------------------------------ #
     # Public API used by main.py
     # ------------------------------------------------------------------ #
-    def show(self, text):
-        """Display `text` (the plate). Returns True on success."""
-        text = (text or "").strip()
-        if not text:
-            self._log.warning("PANEL", "show() called with empty text - ignored")
-            return False
-        if len(text) > MAX_TEXT_CHARS:
-            self._log.warning(
-                "PANEL", "text %r is %d chars - truncating to %d" % (text, len(text), MAX_TEXT_CHARS)
-            )
-            text = text[:MAX_TEXT_CHARS]
-        return self._transmit(self._encode_message(text), "SHOW %r" % text)
+    def show(self, text, header=""):
+        """Display `text` (the plate) and optionally a `header` message."""
+        text = self._sanitize(text)
+        header = self._sanitize(header)
+        if not text and not header:
+            return self.clear()
+        if self._header_on_top:
+            first, second = self._render(header), self._render(text)
+        else:
+            first, second = self._render(text), self._render(header)
+        what = "SHOW %r" % text if not header else "SHOW %r (header %r)" % (text, header)
+        return self._transmit(self._encode_message(first, second), what)
 
     def clear(self):
-        """Blank the display (single space; the protocol has no clear command)."""
-        return self._transmit(self._encode_message(" "), "CLEAR")
+        """Blank every line of the display."""
+        return self._transmit(self._encode_message(_BLANK, _BLANK), "CLEAR")
 
     def set_brightness(self, level):
         """Set panel brightness, 0 (darkest) .. 7 (brightest)."""
@@ -169,15 +185,37 @@ class Panel:
         return bytes(data)
 
     # ------------------------------------------------------------------ #
+    # Helpers
+    # ------------------------------------------------------------------ #
+    def _sanitize(self, value):
+        value = (value or "").strip()
+        if len(value) > MAX_TEXT_CHARS:
+            self._log.warning(
+                "PANEL", "text %r is %d chars - truncating to %d" % (value, len(value), MAX_TEXT_CHARS)
+            )
+            value = value[:MAX_TEXT_CHARS]
+        return value
+
+    def _render(self, text):
+        """Centre (optionally) and use a space placeholder for empty lines."""
+        if not text:
+            return _BLANK
+        if self._center_chars and len(text) < self._center_chars:
+            pad = (self._center_chars - len(text)) // 2
+            if pad > 0:
+                return (" " * pad) + text
+        return text
+
+    # ------------------------------------------------------------------ #
     # Frame encoding
     # ------------------------------------------------------------------ #
-    def _encode_message(self, text):
-        first = text.encode("ascii", "replace")
-        second = self._second_text.encode("ascii", "replace")
-        data = bytearray([_SAVE_DISABLED, _SPEED_FASTEST, len(first)])
-        data += first
-        data.append(len(second))
-        data += second
+    def _encode_message(self, first, second):
+        first_bytes = first.encode("ascii", "replace")
+        second_bytes = second.encode("ascii", "replace")
+        data = bytearray([_SAVE_DISABLED, _SPEED_FASTEST, len(first_bytes)])
+        data += first_bytes
+        data.append(len(second_bytes))
+        data += second_bytes
         return self._frame(_CMD_MESSAGE, data)
 
     def _encode_brightness(self, level):

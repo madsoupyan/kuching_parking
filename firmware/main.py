@@ -28,7 +28,7 @@ import digitalio
 
 import adafruit_connection_manager
 from adafruit_wiznet5k.adafruit_wiznet5k import WIZNET5K
-from adafruit_httpserver import GET, POST, Request, Response, Server
+from adafruit_httpserver import GET, NO_REQUEST, POST, Request, Response, Server
 
 import logger
 from panel import Panel
@@ -47,6 +47,13 @@ def env_str(name, default):
 def env_int(name, default):
     try:
         return int(float(os.getenv(name, default)))
+    except (TypeError, ValueError):
+        return default
+
+
+def env_float(name, default):
+    try:
+        return float(os.getenv(name, default))
     except (TypeError, ValueError):
         return default
 
@@ -175,15 +182,23 @@ class DisplayState:
         self.plate = None
         self.shown_at = 0.0
         self.active = False
+        self.idle_shown = False
 
     def mark_shown(self, plate, now):
         self.plate = plate
         self.shown_at = now
         self.active = True
+        self.idle_shown = False
+
+    def mark_idle(self):
+        self.plate = None
+        self.active = False
+        self.idle_shown = True
 
     def mark_cleared(self):
         self.plate = None
         self.active = False
+        self.idle_shown = False
 
 
 # --------------------------------------------------------------------------- #
@@ -211,18 +226,22 @@ def main():
     panel_baud = env_int("PANEL_BAUDRATE", 9600)
     panel_dry_run = env_bool("PANEL_DRY_RUN", True)
     panel_response = env_bool("PANEL_RESPONSE_REQUIRED", True)
+    panel_header_text = env_str("PANEL_HEADER_TEXT", "")
+    panel_idle_text = env_str("PANEL_IDLE_TEXT", "")
     uart = busio.UART(board.TX, board.RX, baudrate=panel_baud, timeout=0)
     panel = Panel(
         uart,
         log,
         dry_run=panel_dry_run,
         response_required=panel_response,
-        second_text=env_str("PANEL_SECOND_TEXT", ""),
+        header_on_top=env_bool("PANEL_HEADER_ON_TOP", True),
+        center_chars=env_int("PANEL_CENTER_CHARS", 0),
+        reply_timeout=env_float("PANEL_REPLY_TIMEOUT_S", 0.3),
     )
     log.info(
         "PANEL",
-        "RS485 up: %d baud 8N1 dry_run=%s response_required=%s (A/B/GND -> panel; 120R termination on for last device)"
-        % (panel_baud, panel_dry_run, panel_response),
+        "RS485 up: %d baud 8N1 dry_run=%s header=%r idle=%r (A/B/GND -> panel; 120R termination on for last device)"
+        % (panel_baud, panel_dry_run, panel_header_text, panel_idle_text),
     )
     if panel_dry_run:
         log.warning(
@@ -234,7 +253,6 @@ def main():
         panel.set_brightness(panel_brightness)
     elif panel_brightness != -1:
         log.warning("PANEL", "PANEL_BRIGHTNESS=%s out of range 0..7 - ignored" % panel_brightness)
-    panel.clear()  # blank the screen at boot so yesterday's plate is not left hanging
 
     # ------------------------------------------------------------ HTTP server
     http_port = env_int("HTTP_PORT", 8080)
@@ -243,10 +261,19 @@ def main():
 
     display = DisplayState()
     stats = {"requests": 0, "plates": 0, "errors": 0}
+    poll_anchor = [0.0]  # set just before server.poll(), used by the timing logs
+
+    # Boot display: show the idle message when configured, otherwise blank.
+    if panel_idle_text:
+        panel.show(panel_idle_text)
+        display.idle_shown = True
+        log.info("PANEL", "boot: showing idle message %r" % panel_idle_text)
+    else:
+        panel.clear()
 
     server = Server(socket_pool, debug=False)
     server.request_buffer_size = 4096  # faster receive for larger payloads
-    server.socket_timeout = 5  # seconds to wait for a slow camera body
+    server.socket_timeout = 1  # cap per-read stalls (1 s is plenty on a LAN)
 
     @server.route(http_path, POST)
     def lpr_endpoint(request: Request):
@@ -254,7 +281,11 @@ def main():
         stats["requests"] += 1
         client = request.client_address[0] if request.client_address else "?"
         raw = request.body or b""
-        log.debug("HTTP", "POST %s from %s: %d bytes" % (request.path, client, len(raw)))
+        log.debug(
+            "HTTP",
+            "POST %s from %s: %d bytes (body ready %.2f s after accept)"
+            % (request.path, client, len(raw), time.monotonic() - poll_anchor[0]),
+        )
         log.debug("HTTP", "body starts: %s" % repr(raw[:160]))
 
         try:
@@ -279,6 +310,10 @@ def main():
             stats["errors"] += 1
             keys = ", ".join(list(data.keys())[:20])
             log.warning("HTTP", "payload from %s has no 'plate' field (keys: %s)" % (client, keys))
+            if panel_idle_text and not display.active and not display.idle_shown:
+                panel.show(panel_idle_text)
+                display.mark_idle()
+                log.info("PANEL", "event without plate - showing idle message %r" % panel_idle_text)
             return Response(request, "no-plate", content_type="text/plain")
 
         camera_time = str(data.get("time") or data.get("time_msec") or "-")
@@ -297,7 +332,7 @@ def main():
             # just keep the plate up for longer.
             display.shown_at = now
             log.info("PANEL", "%r already displayed - extending timer (%d s)" % (plate, clear_timeout_s))
-        elif panel.show(plate):
+        elif panel.show(plate, header=panel_header_text):
             display.mark_shown(plate, now)
             led.pulse()
             log.info("PANEL", "displaying %r - will clear after %d s without a new plate" % (plate, clear_timeout_s))
@@ -341,22 +376,35 @@ def main():
     # -------------------------------------------------------------- main loop
     last_heartbeat = time.monotonic()
     while True:
+        poll_anchor[0] = time.monotonic()
+        result = NO_REQUEST
         try:
-            server.poll()
+            result = server.poll()
         except Exception as exc:
             stats["errors"] += 1
             log.error("HTTP", "request error: %s (continuing)" % exc)
             gc.collect()
+        if result != NO_REQUEST:
+            poll_elapsed = time.monotonic() - poll_anchor[0]
+            if poll_elapsed >= 1.0:
+                log.info("HTTP", "request took %.2f s server-side (receive+handle+send)" % poll_elapsed)
+            else:
+                log.debug("HTTP", "request took %.2f s server-side" % poll_elapsed)
 
         now = time.monotonic()
 
-        # Auto-clear the panel after the configured idle time.
+        # After the idle time: show the idle message, or blank the panel.
         if display.active and (now - display.shown_at) >= clear_timeout_s:
-            if panel.clear():
+            if panel_idle_text:
+                panel.show(panel_idle_text)
+                display.mark_idle()
+                log.info("PANEL", "idle for %d s - showing idle message %r" % (clear_timeout_s, panel_idle_text))
+            elif panel.clear():
+                display.mark_cleared()
                 log.info("PANEL", "idle for %d s - display cleared" % clear_timeout_s)
             else:
+                display.mark_cleared()
                 log.warning("PANEL", "idle for %d s - clear command failed (see above)" % clear_timeout_s)
-            display.mark_cleared()
 
         led.update()
 
