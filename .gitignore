@@ -1,0 +1,63 @@
+# ---------------------------------------------------------------------------
+# kuching_lpr_led -- git ignore rules
+# ---------------------------------------------------------------------------
+
+# --- Python ------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+
+# compiled CircuitPython bytecode (produced on the board / by mpy-cross)
+*.mpy
+
+# virtual environments / packaging
+.venv/
+venv/
+env/
+dist/
+build/
+*.egg-info/
+
+# --- Editors / IDEs ----------------------------------------------------------
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# --- OS cruft (also common on FAT-mounted CIRCUITPY drives) ------------------
+.DS_Store
+Thumbs.db
+desktop.ini
+.Trashes
+.fseventsd
+.metadata_accessed
+._*
+
+# --- CircuitPython board artifacts -------------------------------------------
+boot_out.txt
+*.uf2
+
+# --- Local / generated data --------------------------------------------------
+# RS485 bench captures written by tools/sniff_rs485.py.
+# Remove this line if you want the captures versioned in the repo.
+captures/
+
+# --- Local reference material and downloads (not part of the source repo) ----
+# Original project brief(s) / prompt notes, e.g. prompt1, prompt2.txt (any level)
+prompt*
+# Vendor LED panel docs (RS485.pdf) + Windows test app (test.exe)
+/led_screen_docs/
+# Vendor binaries and downloaded bundles (e.g. CircuitPython library bundles)
+*.exe
+*.msi
+*.zip
+*.tar.gz
+
+# --- Optional: keep config containing passwords out of the repo --------------
+# If you enable CircuitPython's web workflow and add a password to
+# settings.toml, uncomment the line below and commit a settings.toml.example
+# (with the real password removed) instead.
+#firmware/settings.toml

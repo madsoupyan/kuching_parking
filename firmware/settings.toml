@@ -1,0 +1,58 @@
+# settings.toml -- configuration for the kuching LPR -> LED matrix controller.
+# Copy this file to the root of the CIRCUITPY drive. Values are read at boot;
+# when you edit and save it, CircuitPython reloads automatically.
+
+# ---------------------------------------------------------------------------
+# Network (W5500 Ethernet)
+# ---------------------------------------------------------------------------
+# 1 = ask the router for an IP (DHCP), 0 = use the static values below.
+# A fixed address is strongly recommended: the camera posts to this IP, so it
+# must not change. (A DHCP reservation on the router is equally fine.)
+NET_USE_DHCP = 0
+NET_IP = "192.168.1.50"
+NET_SUBNET = "255.255.255.0"
+NET_GATEWAY = "192.168.1.1"
+NET_DNS = "8.8.8.8"
+
+# ---------------------------------------------------------------------------
+# HTTP server (the camera posts here)
+# ---------------------------------------------------------------------------
+# Port 8080 by default because CircuitPython's web workflow uses port 80.
+HTTP_PORT = 8080
+HTTP_PATH = "/lpr"
+
+# ---------------------------------------------------------------------------
+# RS485 LED panel (protocol: led_screen_docs/RS485.pdf, screen number fixed 00)
+# ---------------------------------------------------------------------------
+# Baud rate must match the panel (protocol doc: 9600, N, 8, 1).
+PANEL_BAUDRATE = 9600
+# Seconds a plate stays on the matrix before the panel is cleared.
+PANEL_CLEAR_TIMEOUT_S = 10
+# 1 = ask the panel for a reply after each command (the ACK is logged).
+# Set to 0 if the panel turns out not to reply.
+PANEL_RESPONSE_REQUIRED = 1
+# The protocol has a second text field. Leave empty; if the bench test shows
+# the panel needs content there, put e.g. a space in it.
+PANEL_SECOND_TEXT = ""
+# Brightness at boot: 0 (darkest) .. 7 (brightest); -1 = do not touch.
+PANEL_BRIGHTNESS = -1
+# 1 = do not transmit to RS485 yet, only log the frames that WOULD be sent.
+# Set to 0 after the bench test with tools/panel_test.py succeeded.
+PANEL_DRY_RUN = 1
+
+# ---------------------------------------------------------------------------
+# Logging / maintenance
+# ---------------------------------------------------------------------------
+# DEBUG, INFO, WARN or ERROR
+LOG_LEVEL = "INFO"
+# Hardware watchdog timeout in seconds (0 = disabled). Reboots the board if
+# the main loop ever hangs. Recommended: 15 once the system is stable.
+WATCHDOG_TIMEOUT_S = 0
+
+# ---------------------------------------------------------------------------
+# CircuitPython options (optional, web workflow)
+# ---------------------------------------------------------------------------
+# The web workflow (edit files over the network / see the serial log in a
+# browser) is convenient during commissioning. If you enable it, set a
+# password. It uses port 80, which is why HTTP_PORT above is 8080.
+#CIRCUITPY_WEB_API_PASSWORD = "changeme"
